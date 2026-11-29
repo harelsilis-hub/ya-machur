@@ -9,6 +9,8 @@ import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrate
 import { motion, AnimatePresence } from 'framer-motion';
 import { CSS } from '@dnd-kit/utilities';
 import type { User } from '@supabase/supabase-js';
+import dynamic from 'next/dynamic';
+import { getStage, stageProgress } from '@/lib/evolution';
 import { effectiveNow, focusMsAt, isTimedMode, phaseDuration } from '@/lib/session';
 
 // ─────────────────────────────────────────────
@@ -26,9 +28,9 @@ type Pet = {
   id: string;
   user_id: string;
   name: string;
-  species: 'bird' | 'cat' | 'dragon' | 'robot' | 'ocean';
+  species: string;
   status: 'active' | 'retired';
-  evolution_stage: 'egg' | 'baby' | 'adult';
+  evolution_stage: string;
   current_xp: number;
   sessions_survived: number;
   created_at: string;
@@ -52,9 +54,7 @@ type HonorModalState = 'hidden' | 'asking' | 'focused_success' | 'broke_death' |
 // Constants
 // ─────────────────────────────────────────────
 
-const XP_EGG_TO_BABY    = 300;    // 30 min focus
-const XP_BABY_TO_ADULT  = 1200;   // 2 h cumulative
-const XP_ADULT_TO_RETIRE = 3000;  // 5 h cumulative
+const ThreePet = dynamic(() => import('@/components/ThreePet'), { ssr: false });
 
 // Soft three-note chime synthesized with Web Audio (no asset needed).
 let audioCtx: AudioContext | null = null;
@@ -93,25 +93,11 @@ function playChime() {
   } catch { /* audio unavailable */ }
 }
 
-const PET_SPECIES_DATA: Record<Pet['species'], Record<Pet['evolution_stage'], string>> = {
-  bird:   { egg: '/pets/bird_egg.svg',   baby: '/pets/bird_baby.svg',   adult: '/pets/bird_adult.svg'   },
-  cat:    { egg: '/pets/cat_egg.svg',    baby: '/pets/cat_baby.svg',    adult: '/pets/cat_adult.svg'    },
-  dragon: { egg: '/pets/dragon_egg.svg', baby: '/pets/dragon_baby.svg', adult: '/pets/dragon_adult.svg' },
-  robot:  { egg: '/pets/robot_egg.svg',  baby: '/pets/robot_baby.svg',  adult: '/pets/robot_adult.svg'  },
-  ocean:  { egg: '/pets/ocean_egg.svg',  baby: '/pets/ocean_baby.svg',  adult: '/pets/ocean_adult.svg'  },
-};
-
+// Small thumbnails (hall of fame) use a flat image; everything bigger gets the live 3D dragon.
 function getPetImage(pet: Pet | null | undefined): string {
-  if (!pet) return '/pets/dragon_egg.svg';
-  const species = pet.species || 'dragon';
-  return PET_SPECIES_DATA[species][pet.evolution_stage];
+  const lvl = getStage(pet?.current_xp ?? 0).level;
+  return lvl === 1 ? '/pets/dragon_egg.svg' : lvl < 6 ? '/pets/dragon_baby.svg' : '/pets/dragon_adult.svg';
 }
-
-const PET_LABEL: Record<Pet['evolution_stage'], string> = {
-  egg: 'Egg',
-  baby: 'Baby',
-  adult: 'Adult',
-};
 
 const XP_PER_SECOND = 1 / 6;       // 1 XP every 6 s of focus
 const MAX_SESSION_AGE_MS = 24 * 60 * 60 * 1000;
@@ -144,7 +130,8 @@ function normalizeSession(s: ActiveSession | null, userId: string): ActiveSessio
 const spread = (i: number, mod: number) => ((i * 37 + 11) % mod) / mod;
 
 function PetDisplay({ pet, size = 80, className = '', isHappy = false, isDead = false, showShadow = true }: { pet: Pet | null | undefined; size?: number; className?: string; isHappy?: boolean; isDead?: boolean; showShadow?: boolean }) {
-  const isEgg = pet?.evolution_stage === 'egg';
+  const isEgg = getStage(pet?.current_xp ?? 0).level === 1;
+  const use3D = size >= 100;
   
   return (
     <div className={`relative flex flex-col items-center justify-center ${className}`} style={{ width: size, height: size + 10 }}>
@@ -183,14 +170,20 @@ function PetDisplay({ pet, size = 80, className = '', isHappy = false, isDead = 
         whileTap={{ scale: 0.9, scaleY: 0.8 }}
         className="relative z-10 cursor-pointer"
       >
-        <Image unoptimized
-          src={getPetImage(pet)} 
-          alt={pet?.name ?? 'Pet'} 
-          width={size} 
-          height={size} 
-          className="object-contain drop-shadow-2xl"
-          priority
-        />
+        {use3D ? (
+          <div style={{ width: size, height: size }}>
+            <ThreePet xp={pet?.current_xp ?? 0} isHappy={isHappy} isDead={isDead} />
+          </div>
+        ) : (
+          <Image unoptimized
+            src={getPetImage(pet)} 
+            alt={pet?.name ?? 'Pet'} 
+            width={size} 
+            height={size} 
+            className="object-contain drop-shadow-2xl"
+            priority
+          />
+        )}
       </motion.div>
       
       {/* Sparkle Particles for Happiness */}
@@ -397,14 +390,8 @@ function SortableTaskItem({ task, action }: { task: Task; action: (p: { action: 
 
 function XPBar({ pet, potentialXp = 0 }: { pet?: Pet | null; potentialXp?: number }) {
   const displayXp = (pet?.current_xp ?? 0) + potentialXp;
-  const stage = pet?.evolution_stage ?? 'egg';
-
-  let barMax: number, barMin: number, label: string;
-  if (stage === 'egg') { barMin = 0; barMax = XP_EGG_TO_BABY; label = `Evolve at ${XP_EGG_TO_BABY} XP`; }
-  else if (stage === 'baby') { barMin = XP_EGG_TO_BABY; barMax = XP_BABY_TO_ADULT; label = `Evolve at ${XP_BABY_TO_ADULT} XP`; }
-  else { barMin = XP_BABY_TO_ADULT; barMax = XP_ADULT_TO_RETIRE; label = `Retire at ${XP_ADULT_TO_RETIRE} XP`; }
-
-  const pct = Math.min(100, Math.max(0, ((displayXp - barMin) / (barMax - barMin)) * 100));
+  const { stage, next, max, pct, isFinal } = stageProgress(displayXp);
+  const label = isFinal ? `Retire at ${max.toLocaleString()} XP` : `Lv ${stage.level} → ${next!.name} at ${max.toLocaleString()} XP`;
 
   return (
     <div className="w-full">
@@ -475,14 +462,14 @@ function HonorModal({
   }
 
   if (modalState === 'evolved') {
-    const stage = activePet?.evolution_stage ?? 'baby';
+    const stage = getStage(activePet?.current_xp ?? 0);
     return (
       <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/90 backdrop-blur-sm select-none text-center">
         <div className="animate-evolve space-y-6">
           <div className="flex justify-center"><PetDisplay pet={activePet} size={160} isHappy={true} /></div>
           <div className="font-black text-3xl md:text-5xl text-brand-neon uppercase">Evolved</div>
           <div className="text-neutral-400 font-bold uppercase tracking-widest px-4">
-            {activePet?.name} is now a {PET_LABEL[stage as Pet['evolution_stage']]}
+            {activePet?.name} is now a {stage.name} · Lv {stage.level}
           </div>
         </div>
       </div>
@@ -927,7 +914,7 @@ export default function Home() {
                       <button onClick={() => setCustomPetName(activePet.name)} className="text-neutral-500 hover:text-glass-cyan transition-colors">
                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                       </button>
-                      <span className="text-xs glass-card px-2 py-0.5 rounded-full uppercase tracking-widest font-bold text-neutral-300">{PET_LABEL[activePet.evolution_stage]}</span>
+                      <span className="text-xs glass-card px-2 py-0.5 rounded-full uppercase tracking-widest font-bold text-neutral-300">Lv {getStage(activePet.current_xp).level} · {getStage(activePet.current_xp).name}</span>
                     </div>
                     <div className="text-sm text-neutral-400">{activePet.sessions_survived} survived · {activePet.current_xp.toLocaleString()} XP</div>
                   </div>

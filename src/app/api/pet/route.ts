@@ -3,15 +3,14 @@ import { getSupabaseServer } from '@/lib/supabase';
 import { phaseDuration } from '@/lib/session';
 import { schedulePhaseEnd, cancelPhaseEnd } from '@/lib/notify';
 import { upsertSettings, CLEARED_SESSION } from '@/lib/settings';
+import { getStage, RETIRE_XP } from '@/lib/evolution';
 
 export const dynamic = 'force-dynamic';
 
 // ------------------------------------------------------------------
 // XP thresholds
 // ------------------------------------------------------------------
-const XP_EGG_TO_BABY    = 300;    // 30 min focus
-const XP_BABY_TO_ADULT  = 1200;   // 2 h cumulative
-const XP_ADULT_TO_RETIRE = 3000;  // 5 h cumulative
+// Evolution thresholds live in src/lib/evolution.ts
 
 // Fun auto-generated pet name pool
 const PET_NAMES = [
@@ -21,7 +20,8 @@ const PET_NAMES = [
   'Fumble', 'Crinkle', 'Bonkers', 'Razzle', 'Bloop',
 ];
 
-const PET_SPECIES = ['bird', 'cat', 'dragon', 'robot', 'ocean'];
+// One special creature: every pet is an ember dragon.
+const PET_SPECIES = ['dragon'];
 
 function randomPetName() {
   return PET_NAMES[Math.floor(Math.random() * PET_NAMES.length)];
@@ -31,10 +31,8 @@ function randomSpecies() {
   return PET_SPECIES[Math.floor(Math.random() * PET_SPECIES.length)];
 }
 
-function getEvolutionStage(xp: number): 'egg' | 'baby' | 'adult' {
-  if (xp >= XP_BABY_TO_ADULT) return 'adult';
-  if (xp >= XP_EGG_TO_BABY) return 'baby';
-  return 'egg';
+function getEvolutionStage(xp: number): string {
+  return getStage(xp).key;
 }
 
 // ------------------------------------------------------------------
@@ -182,13 +180,13 @@ export async function POST(req: Request) {
       const earnedXp = Math.max(0, Math.floor(Number(potentialXp) || 0));
       const newXp = pet.current_xp + earnedXp;
       const newStage = getEvolutionStage(newXp);
-      const willRetire = newXp >= XP_ADULT_TO_RETIRE;
+      const willRetire = newXp >= RETIRE_XP;
 
       if (willRetire) {
         // Retire this pet → Hall of Fame
         await supabase.from('pets').update({
           current_xp: newXp,
-          evolution_stage: 'adult',
+          evolution_stage: getEvolutionStage(newXp),
           status: 'retired',
           sessions_survived: pet.sessions_survived + 1,
           retired_at: new Date().toISOString(),
