@@ -428,16 +428,40 @@ function PetHallCard({ pet }: { pet: Pet }) {
 // TAKTIL card: lock the phone from here; only the NFC sticker unlocks it
 // ─────────────────────────────────────────────
 
+type TaktilHome = { lat: number; lng: number } | null;
+type TaktilWhere = 'checking' | 'home' | 'away' | 'unknown';
+
+const HOME_RADIUS_M = 300;     // within this you're "home": use the sticker
+const MAX_ACCURACY_M = 1000;   // worse than this = location not trusted
+
+function distanceM(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+  const R = 6371000, rad = (d: number) => d * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+function getPosition(): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject(new Error('no geolocation'));
+    navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+  });
+}
+
 function TaktilCard({ userId }: { userId: string }) {
-  const [state, setState] = useState<{ taktil: boolean; away: boolean } | null>(null);
+  const [state, setState] = useState<{ taktil: boolean; home: TaktilHome } | null>(null);
+  const [where, setWhere] = useState<TaktilWhere>('checking');
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState('');
+  const [hold, setHold] = useState(0); // 0..1 progress of the hold-to-unlock fallback
+  const holdTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const call = useCallback(async (query = '') => {
     try {
       const res = await fetch(`/api/taktil?userId=${userId}${query}`, { cache: 'no-store' });
       if (res.ok) {
         const d = await res.json();
-        setState({ taktil: d.taktil === true, away: d.away === true });
+        setState({ taktil: d.taktil === true, home: d.home ?? null });
       }
     } catch { /* offline: keep last state */ }
   }, [userId]);
@@ -450,43 +474,104 @@ function TaktilCard({ userId }: { userId: string }) {
     return () => { clearInterval(interval); document.removeEventListener('visibilitychange', tick); };
   }, [call]);
 
+  // Where am I? Only matters while locked.
+  const locate = useCallback(async () => {
+    if (!state?.home) { setWhere('unknown'); return; }
+    setWhere('checking');
+    try {
+      const p = await getPosition();
+      if (p.coords.accuracy > MAX_ACCURACY_M) { setWhere('unknown'); return; }
+      const d = distanceM(state.home, { lat: p.coords.latitude, lng: p.coords.longitude });
+      // Away only when you're clearly outside home, even counting the GPS error.
+      setWhere(d - p.coords.accuracy > HOME_RADIUS_M ? 'away' : 'home');
+    } catch { setWhere('unknown'); }
+  }, [state?.home]);
+
+  const locked = state?.taktil === true;
+  useEffect(() => { if (locked) locate(); }, [locked, locate]);
+
   const run = async (query: string) => { setBusy(true); try { await call(query); } finally { setBusy(false); } };
 
-  const on = state?.taktil === true;
-  const away = state?.away === true;
-  const icon = away ? '🏕️' : on ? '🔒' : '🧱';
+  const saveHome = async () => {
+    setBusy(true); setNote('');
+    try {
+      const p = await getPosition();
+      if (p.coords.accuracy > MAX_ACCURACY_M) { setNote('המיקום לא מדויק מספיק. נסה שוב ליד חלון.'); return; }
+      await call(`&home=${p.coords.latitude.toFixed(6)},${p.coords.longitude.toFixed(6)}`);
+      setNote('✓ הבית נשמר.');
+    } catch { setNote('אין גישה למיקום. אשר גישה למיקום בהגדרות הדפדפן.'); }
+    finally { setBusy(false); }
+  };
+
+  // Fallback when location can't be trusted: hold the button for 5 seconds.
+  const startHold = () => {
+    if (holdTimer.current) return;
+    const t0 = Date.now();
+    holdTimer.current = setInterval(() => {
+      const p = Math.min(1, (Date.now() - t0) / 5000);
+      setHold(p);
+      if (p >= 1) { stopHold(); run('&on=0'); }
+    }, 50);
+  };
+  const stopHold = () => { if (holdTimer.current) clearInterval(holdTimer.current); holdTimer.current = null; setHold(0); };
+  useEffect(() => () => { if (holdTimer.current) clearInterval(holdTimer.current); }, []);
+
+  const icon = !locked ? '🧱' : where === 'away' ? '🧭' : '🔒';
   const text = !state ? 'בודק…'
-    : away ? 'מצב "לא בבית": הנעילה כבויה, והנעילה של הבוקר לא תופעל עד שתחזור.'
-    : on ? 'הטלפון נעול. רק המדבקה פותחת אותו.'
-    : 'נעילת הבוקר כבויה. אפשר לנעול את הטלפון עד שתלך למדבקה.';
+    : !locked ? 'נעילת הבוקר כבויה. אפשר לנעול את הטלפון עד שתלך למדבקה.'
+    : where === 'checking' ? 'הטלפון נעול. בודק איפה אתה…'
+    : where === 'home' ? 'הטלפון נעול ואתה בבית. רק המדבקה פותחת אותו.'
+    : where === 'away' ? 'הטלפון נעול, ואתה לא בבית. אפשר לפתוח מכאן.'
+    : !state.home ? 'הטלפון נעול. עוד לא שמרת איפה הבית, אז אי אפשר לדעת אם אתה בבית.'
+    : 'הטלפון נעול. לא הצלחתי לזהות את המיקום.';
 
   return (
-    <div dir="rtl" className={`mb-8 glass-card p-5 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-right transition-all ${on ? 'border-orange-400/40' : away ? 'border-cyan-400/40' : ''}`}>
-      <div className={`shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl ${on ? 'bg-orange-500/20' : away ? 'bg-cyan-500/15' : 'bg-white/5'}`}>{icon}</div>
-      <div className="flex-1">
-        <div className="font-black text-lg tracking-wide">TAKTIL</div>
-        <div className="text-sm text-neutral-400">{text}</div>
+    <div dir="rtl" className={`mb-8 glass-card p-5 flex flex-col gap-4 transition-all ${locked ? 'border-orange-400/40' : ''}`}>
+      <div className="flex flex-col sm:flex-row items-center gap-4 text-center sm:text-right">
+        <div className={`shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl ${locked ? 'bg-orange-500/20' : 'bg-white/5'}`}>{icon}</div>
+        <div className="flex-1">
+          <div className="font-black text-lg tracking-wide">TAKTIL</div>
+          <div className="text-sm text-neutral-400">{text}</div>
+        </div>
+        {state && (
+          <div className="shrink-0 flex flex-col items-center gap-2">
+            {!locked && (
+              <button onClick={() => run('&on=1')} disabled={busy} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
+                {busy ? 'נועל…' : 'לנעול עכשיו'}
+              </button>
+            )}
+            {locked && where === 'home' && (
+              <div className="glass-card px-4 py-3 rounded-xl text-sm font-bold text-orange-300">לך למדבקה</div>
+            )}
+            {locked && where === 'away' && (
+              <button onClick={() => run('&on=0')} disabled={busy} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
+                {busy ? 'פותח…' : '🔓 פתח נעילה'}
+              </button>
+            )}
+            {locked && where === 'unknown' && (
+              <button
+                onPointerDown={startHold} onPointerUp={stopHold} onPointerLeave={stopHold} onPointerCancel={stopHold}
+                onContextMenu={e => e.preventDefault()}
+                disabled={busy}
+                className="relative overflow-hidden btn-secondary px-5 py-3 rounded-xl text-sm font-bold disabled:opacity-50 select-none touch-none"
+              >
+                <span className="absolute inset-y-0 right-0 bg-orange-500/30" style={{ width: `${hold * 100}%` }} />
+                <span className="relative">{hold > 0 ? 'ממשיך להחזיק…' : '🔓 החזק 5 שניות לפתיחה'}</span>
+              </button>
+            )}
+            {locked && where !== 'checking' && (
+              <button onClick={locate} className="text-xs text-neutral-500 hover:text-white">📍 בדוק מיקום שוב</button>
+            )}
+          </div>
+        )}
       </div>
       {state && (
-        <div className="shrink-0 flex flex-col sm:flex-row gap-2">
-          {away ? (
-            <button onClick={() => run('&away=0')} disabled={busy} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
-              {busy ? 'רגע…' : '🏠 חזרתי הביתה'}
-            </button>
-          ) : (
-            <>
-              {on ? (
-                <div className="glass-card px-4 py-3 rounded-xl text-sm font-bold text-orange-300">לך למדבקה</div>
-              ) : (
-                <button onClick={() => run('&on=1')} disabled={busy} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
-                  {busy ? 'נועל…' : 'לנעול עכשיו'}
-                </button>
-              )}
-              <button onClick={() => run('&away=1')} disabled={busy} className="btn-secondary px-5 py-3 rounded-xl text-sm font-bold disabled:opacity-50">
-                🏕️ לא בבית
-              </button>
-            </>
-          )}
+        <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 text-xs text-neutral-500 border-t border-white/10 pt-3">
+          <span>{state.home ? '🏠 הבית שמור' : '🏠 הבית עוד לא שמור'}</span>
+          <button onClick={saveHome} disabled={busy} className="text-glass-cyan hover:text-white font-bold disabled:opacity-50">
+            {state.home ? 'עדכן: אני בבית עכשיו' : 'שמור: אני בבית עכשיו'}
+          </button>
+          {note && <span className="text-neutral-300">{note}</span>}
         </div>
       )}
     </div>
