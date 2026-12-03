@@ -429,48 +429,65 @@ function PetHallCard({ pet }: { pet: Pet }) {
 // ─────────────────────────────────────────────
 
 function TaktilCard({ userId }: { userId: string }) {
-  const [on, setOn] = useState<boolean | null>(null);
+  const [state, setState] = useState<{ taktil: boolean; away: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
+  const call = useCallback(async (query = '') => {
     try {
-      const res = await fetch(`/api/taktil?userId=${userId}`, { cache: 'no-store' });
-      if (res.ok) setOn((await res.json()).taktil === true);
+      const res = await fetch(`/api/taktil?userId=${userId}${query}`, { cache: 'no-store' });
+      if (res.ok) {
+        const d = await res.json();
+        setState({ taktil: d.taktil === true, away: d.away === true });
+      }
     } catch { /* offline: keep last state */ }
   }, [userId]);
 
   useEffect(() => {
-    load();
-    const tick = () => { if (!document.hidden) load(); };
+    call();
+    const tick = () => { if (!document.hidden) call(); };
     const interval = setInterval(tick, 5000);
     document.addEventListener('visibilitychange', tick);
     return () => { clearInterval(interval); document.removeEventListener('visibilitychange', tick); };
-  }, [load]);
+  }, [call]);
 
-  const lockNow = async () => {
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/taktil?userId=${userId}&on=1`, { cache: 'no-store' });
-      if (res.ok) setOn((await res.json()).taktil === true);
-    } finally { setBusy(false); }
-  };
+  const run = async (query: string) => { setBusy(true); try { await call(query); } finally { setBusy(false); } };
+
+  const on = state?.taktil === true;
+  const away = state?.away === true;
+  const icon = away ? '🏕️' : on ? '🔒' : '🧱';
+  const text = !state ? 'בודק…'
+    : away ? 'מצב "לא בבית": הנעילה כבויה, והנעילה של הבוקר לא תופעל עד שתחזור.'
+    : on ? 'הטלפון נעול. רק המדבקה פותחת אותו.'
+    : 'נעילת הבוקר כבויה. אפשר לנעול את הטלפון עד שתלך למדבקה.';
 
   return (
-    <div dir="rtl" className={`mb-8 glass-card p-5 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-right transition-all ${on ? 'border-orange-400/40' : ''}`}>
-      <div className={`shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl ${on ? 'bg-orange-500/20' : 'bg-white/5'}`}>{on ? '🔒' : '🧱'}</div>
+    <div dir="rtl" className={`mb-8 glass-card p-5 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-right transition-all ${on ? 'border-orange-400/40' : away ? 'border-cyan-400/40' : ''}`}>
+      <div className={`shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl ${on ? 'bg-orange-500/20' : away ? 'bg-cyan-500/15' : 'bg-white/5'}`}>{icon}</div>
       <div className="flex-1">
         <div className="font-black text-lg tracking-wide">TAKTIL</div>
-        <div className="text-sm text-neutral-400">
-          {on === null ? 'בודק…' : on ? 'הטלפון נעול. רק המדבקה פותחת אותו.' : 'נעילת הבוקר כבויה. אפשר לנעול את הטלפון עד שתלך למדבקה.'}
-        </div>
+        <div className="text-sm text-neutral-400">{text}</div>
       </div>
-      {on === false && (
-        <button onClick={lockNow} disabled={busy} className="shrink-0 btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
-          {busy ? 'נועל…' : 'לנעול עכשיו'}
-        </button>
-      )}
-      {on === true && (
-        <div className="shrink-0 glass-card px-4 py-2 rounded-full text-sm font-bold text-orange-300">לך למדבקה</div>
+      {state && (
+        <div className="shrink-0 flex flex-col sm:flex-row gap-2">
+          {away ? (
+            <button onClick={() => run('&away=0')} disabled={busy} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
+              {busy ? 'רגע…' : '🏠 חזרתי הביתה'}
+            </button>
+          ) : (
+            <>
+              {on ? (
+                <div className="glass-card px-4 py-3 rounded-xl text-sm font-bold text-orange-300">לך למדבקה</div>
+              ) : (
+                <button onClick={() => run('&on=1')} disabled={busy} className="btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
+                  {busy ? 'נועל…' : 'לנעול עכשיו'}
+                </button>
+              )}
+              <button onClick={() => run('&away=1')} disabled={busy} className="btn-secondary px-5 py-3 rounded-xl text-sm font-bold disabled:opacity-50">
+                🏕️ לא בבית
+              </button>
+            </>
+          )}
+        </div>
       )}
     </div>
   );
