@@ -456,21 +456,21 @@ function TaktilCard({ userId }: { userId: string }) {
   };
 
   return (
-    <div className={`mb-8 glass-card p-5 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left transition-all ${on ? 'border-orange-400/40' : ''}`}>
+    <div dir="rtl" className={`mb-8 glass-card p-5 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-right transition-all ${on ? 'border-orange-400/40' : ''}`}>
       <div className={`shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl ${on ? 'bg-orange-500/20' : 'bg-white/5'}`}>{on ? '🔒' : '🧱'}</div>
       <div className="flex-1">
         <div className="font-black text-lg tracking-wide">TAKTIL</div>
         <div className="text-sm text-neutral-400">
-          {on === null ? 'Checking…' : on ? 'Phone locked. Only the NFC tile unlocks it.' : 'Morning lock is off. Lock the phone until you walk to the tile.'}
+          {on === null ? 'בודק…' : on ? 'הטלפון נעול. רק המדבקה פותחת אותו.' : 'נעילת הבוקר כבויה. אפשר לנעול את הטלפון עד שתלך למדבקה.'}
         </div>
       </div>
       {on === false && (
-        <button onClick={lockNow} disabled={busy} className="shrink-0 btn-primary px-5 py-3 rounded-xl text-sm uppercase tracking-widest font-bold text-white disabled:opacity-50">
-          {busy ? 'Locking…' : 'Lock now'}
+        <button onClick={lockNow} disabled={busy} className="shrink-0 btn-primary px-5 py-3 rounded-xl text-sm font-bold text-white disabled:opacity-50">
+          {busy ? 'נועל…' : 'לנעול עכשיו'}
         </button>
       )}
       {on === true && (
-        <div className="shrink-0 glass-card px-4 py-2 rounded-full text-xs uppercase tracking-widest font-bold text-orange-300">Walk to the tile</div>
+        <div className="shrink-0 glass-card px-4 py-2 rounded-full text-sm font-bold text-orange-300">לך למדבקה</div>
       )}
     </div>
   );
