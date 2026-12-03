@@ -19,6 +19,12 @@ export async function GET(req: Request) {
     .eq('user_id', userId)
     .single();
 
+  // TAKTIL morning lock (separate table, separate logic): if it's on, the phone is locked regardless of study state.
+  const { data: taktilOn } = await supabase.rpc('taktil_get', { p_user: userId });
+  if (taktilOn === true) {
+    return NextResponse.json({ isActive: true }, { headers: { 'Cache-Control': 'no-store, max-age=0' } });
+  }
+
   if (!settings) {
     return NextResponse.json({ isActive: false }, { headers: { 'Cache-Control': 'no-store' } });
   }
