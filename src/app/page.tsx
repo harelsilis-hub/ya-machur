@@ -425,6 +425,58 @@ function PetHallCard({ pet }: { pet: Pet }) {
 }
 
 // ─────────────────────────────────────────────
+// TAKTIL card: lock the phone from here; only the NFC sticker unlocks it
+// ─────────────────────────────────────────────
+
+function TaktilCard({ userId }: { userId: string }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/taktil?userId=${userId}`, { cache: 'no-store' });
+      if (res.ok) setOn((await res.json()).taktil === true);
+    } catch { /* offline: keep last state */ }
+  }, [userId]);
+
+  useEffect(() => {
+    load();
+    const tick = () => { if (!document.hidden) load(); };
+    const interval = setInterval(tick, 5000);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(interval); document.removeEventListener('visibilitychange', tick); };
+  }, [load]);
+
+  const lockNow = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/taktil?userId=${userId}&on=1`, { cache: 'no-store' });
+      if (res.ok) setOn((await res.json()).taktil === true);
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className={`mb-8 glass-card p-5 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left transition-all ${on ? 'border-orange-400/40' : ''}`}>
+      <div className={`shrink-0 w-14 h-14 rounded-2xl flex items-center justify-center text-2xl ${on ? 'bg-orange-500/20' : 'bg-white/5'}`}>{on ? '🔒' : '🧱'}</div>
+      <div className="flex-1">
+        <div className="font-black text-lg tracking-wide">TAKTIL</div>
+        <div className="text-sm text-neutral-400">
+          {on === null ? 'Checking…' : on ? 'Phone locked. Only the NFC tile unlocks it.' : 'Morning lock is off. Lock the phone until you walk to the tile.'}
+        </div>
+      </div>
+      {on === false && (
+        <button onClick={lockNow} disabled={busy} className="shrink-0 btn-primary px-5 py-3 rounded-xl text-sm uppercase tracking-widest font-bold text-white disabled:opacity-50">
+          {busy ? 'Locking…' : 'Lock now'}
+        </button>
+      )}
+      {on === true && (
+        <div className="shrink-0 glass-card px-4 py-2 rounded-full text-xs uppercase tracking-widest font-bold text-orange-300">Walk to the tile</div>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────
 // Honor Modal
 // ─────────────────────────────────────────────
 
@@ -947,6 +999,8 @@ export default function Home() {
                 </div>
               </div>
             )}
+
+            <TaktilCard userId={user.id} />
 
             <form onSubmit={handleAddTask} className="flex gap-4 mb-10 w-full">
               <input type="text" required value={inputText} onChange={(e) => setInputText(e.target.value)} placeholder="Add a task…" className="flex-1 glass-input px-4 py-3 text-base" autoComplete="off" />
